@@ -1,0 +1,78 @@
+#!/bin/bash
+
+# 脚本：编译、部署和重载 GFS2 内核模块（本地和远程节点 lzc3）
+# 使用说明：确保在 GFS2 源码目录（fs/gfs2/）运行，需 root 权限
+
+# 配置
+KERNEL_VERSION=$(uname -r)
+MODULE_DIR="/lib/modules/$KERNEL_VERSION/kernel/fs/gfs2"
+REMOTE_HOST="lzc3"
+REMOTE_USER="root"
+RESOURCE_NAME="gfsvolfs_res-clone"
+
+# 日志函数
+log() {
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1"
+}
+
+# 错误退出函数
+error_exit() {
+    log "错误：$1"
+    exit 1
+}
+
+# 检查命令是否成功
+check_status() {
+    if [ $? -ne 0 ]; then
+        error_exit "$1 失败"
+    fi
+}
+
+# 1. 清理编译环境
+log "清理编译环境..."
+make -C /lib/modules/$KERNEL_VERSION/build M=$(pwd) clean || error_exit "make clean"
+
+# 2. 编译 GFS2 模块
+log "编译 GFS2 模块..."
+make -C /lib/modules/$KERNEL_VERSION/build M=$(pwd) modules || error_exit "make modules"
+
+# 3. 部署模块到本地
+log "复制 gfs2.ko 到本地 $MODULE_DIR..."
+sudo cp gfs2.ko "$MODULE_DIR/" || error_exit "本地复制 gfs2.ko"
+
+# 4. 部署模块到远程节点 lzc3
+log "复制 gfs2.ko 到远程节点 $REMOTE_HOST..."
+scp gfs2.ko "$REMOTE_USER@$REMOTE_HOST:$MODULE_DIR/" || error_exit "远程复制 gfs2.ko"
+
+# 5. 禁用集群资源
+log "禁用集群资源 $RESOURCE_NAME..."
+sudo pcs resource disable "$RESOURCE_NAME" || error_exit "禁用 $RESOURCE_NAME"
+
+# 6. 等待资源完全停止
+sleep 5
+
+# 7. 本地卸载和重新加载 GFS2 模块
+log "本地卸载 GFS2 模块..."
+sudo modprobe -r gfs2 || error_exit "本地卸载 gfs2 模块"
+log "本地更新模块依赖..."
+sudo depmod -a || error_exit "本地 depmod"
+log "本地加载 GFS2 模块..."
+sudo modprobe gfs2 || error_exit "本地加载 gfs2 模块"
+
+# 8. 远程节点卸载和重新加载 GFS2 模块
+log "远程节点 $REMOTE_HOST 卸载 GFS2 模块..."
+ssh "$REMOTE_USER@$REMOTE_HOST" "modprobe -r gfs2" || error_exit "远程卸载 gfs2 模块"
+log "远程节点 $REMOTE_HOST 更新模块依赖..."
+ssh "$REMOTE_USER@$REMOTE_HOST" "depmod -a" || error_exit "远程 depmod"
+log "远程节点 $REMOTE_HOST 加载 GFS2 模块..."
+ssh "$REMOTE_USER@$REMOTE_HOST" "modprobe gfs2" || error_exit "远程加载 gfs2 模块"
+
+# 9. 启用集群资源
+log "启用集群资源 $RESOURCE_NAME..."
+sudo pcs resource enable "$RESOURCE_NAME" || error_exit "启用 $RESOURCE_NAME"
+
+# 10. 检查集群状态
+log "检查集群状态..."
+sudo pcs status || error_exit "检查 pcs 状态"
+
+log "所有操作完成！"

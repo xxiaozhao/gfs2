@@ -579,6 +579,45 @@ TRACE_EVENT(gfs2_block_alloc,
 		  __entry->rd_free_clone, (unsigned long)__entry->rd_reserved)
 );
 
+// 追送逃过个数
+TRACE_EVENT(gfs2_orlov_skip,
+    TP_PROTO(u64 inum, u32 aflags, u32 skip),
+    TP_ARGS(inum, aflags, skip),
+    TP_STRUCT__entry(
+        __field(u64, inum)
+        __field(u32, aflags)
+        __field(u32, skip)
+    ),
+    TP_fast_assign(
+        __entry->inum = inum;
+        __entry->aflags = aflags;
+        __entry->skip = skip;
+    ),
+    TP_printk("inum=%llu aflags=0x%x skip=%u", __entry->inum, __entry->aflags, __entry->skip)
+)
+
+
+TRACE_EVENT(gfs2_rgrp_preferences,
+	TP_PROTO(int ls_jid, unsigned int sd_journals, u64 rd_addr),
+	TP_ARGS(ls_jid, sd_journals, rd_addr),
+
+	TP_STRUCT__entry(
+		__field(int, ls_jid)
+		__field(unsigned int, sd_journals)
+		__field(u64, rd_addr)
+	),
+
+	TP_fast_assign(
+		__entry->ls_jid = ls_jid;
+		__entry->sd_journals = sd_journals;
+		__entry->rd_addr = rd_addr;
+	),
+
+	TP_printk("ls_jid=%d sd_journals=%u rd_addr=0x%llx",
+		  __entry->ls_jid, __entry->sd_journals, __entry->rd_addr)
+);
+
+
 /* Keep track of multi-block reservations as they are allocated/freed */
 TRACE_EVENT(gfs2_rs,
 

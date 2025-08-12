@@ -19,6 +19,8 @@
 #include <linux/blkdev.h>
 #include <linux/rbtree.h>
 #include <linux/random.h>
+#include <linux/kernel.h>
+// #include <linux/ktime.h>
 
 #include "gfs2.h"
 #include "incore.h"
@@ -537,6 +539,54 @@ struct gfs2_rgrpd *gfs2_rgrpd_get_first(struct gfs2_sbd *sdp)
 	return rgd;
 }
 
+
+
+// 通用方式获取第一个资源组（无论优先与否都可）
+struct gfs2_rgrpd *gfs2_rgrpd_get_first_common(struct gfs2_rgrpd *rgd)
+{
+
+	struct gfs2_sbd *sdp = rgd->rd_sbd;
+
+	spin_lock(&sdp->sd_rindex_spin);
+	rgd = rgd->rd_first_rg;
+	spin_unlock(&sdp->sd_rindex_spin);
+
+	return rgd;
+}
+
+
+// 获取第一个preferred资源组
+struct gfs2_rgrpd *gfs2_rgrpd_get_first_preferred(struct gfs2_rgrpd *rgd)
+{
+
+	struct gfs2_sbd *sdp = rgd->rd_sbd;
+
+	spin_lock(&sdp->sd_rindex_spin);
+
+	rgd = rgd->rd_first_rg;
+	//系统设计中肯定存在高优先级节点，不会无限循环
+	while(!(rgd->rd_flags & GFS2_RDF_PREFERRED)){
+		//获取下一个资源组
+		if(rgd->rd_next_rg){
+			rgd = rgd->rd_next_rg;
+		}else{
+			rgd = rgd->rd_first_rg;
+		}
+	}
+	spin_unlock(&sdp->sd_rindex_spin);
+
+	return rgd;
+}
+
+bool gfs2_is_preferred(struct gfs2_rgrpd *rgd){
+	if(rgd->rd_flags & GFS2_RDF_PREFERRED){
+		return true;
+	}
+	else
+		return false;
+}
+
+
 /**
  * gfs2_rgrpd_get_next - get the next RG
  * @rgd: the resource group descriptor
@@ -562,6 +612,127 @@ struct gfs2_rgrpd *gfs2_rgrpd_get_next(struct gfs2_rgrpd *rgd)
 	spin_unlock(&sdp->sd_rindex_spin);
 	return rgd;
 }
+
+
+
+// 通用方式获取下一个节点（无论优先与否都可）
+struct gfs2_rgrpd *gfs2_rgrpd_get_next_common(struct gfs2_rgrpd *rgd)
+{
+
+	struct gfs2_sbd *sdp = rgd->rd_sbd;
+
+	spin_lock(&sdp->sd_rindex_spin);
+	//如果存在下一个资源组
+	if(rgd->rd_next_rg){
+		rgd = rgd->rd_next_rg;
+	}else{	//返回第一个资源组
+		rgd = rgd->rd_first_rg;
+	}
+	spin_unlock(&sdp->sd_rindex_spin);
+	return rgd;
+}
+
+
+
+// 获取下一个优先级节点
+struct gfs2_rgrpd *gfs2_rgrpd_get_next_preferred(struct gfs2_rgrpd *rgd)
+{
+	struct gfs2_sbd *sdp = rgd->rd_sbd;
+
+	spin_lock(&sdp->sd_rindex_spin);
+	//首先获取下一个资源组
+	if(rgd->rd_next_rg){
+		rgd = rgd->rd_next_rg;
+	}else{	//返回第一个资源组
+		rgd = rgd->rd_first_rg;
+	}
+
+
+
+//记得最后一共优先级节点没有下一个指针
+// my_rgd->rd_next_preference->rd_flags & GFS2_RDF_PREFERRED
+
+
+	// 即使全局只有一个优先级资源组也没事
+	// while(!rgd->rd_next_preference){
+	while(!(rgd->rd_flags & GFS2_RDF_PREFERRED)){
+		if(rgd->rd_next_rg){
+			rgd = rgd->rd_next_rg;
+		}else{	//返回第一个资源组
+			rgd = rgd->rd_first_rg;
+		}
+	}
+
+	spin_unlock(&sdp->sd_rindex_spin);
+	return rgd;
+}
+
+
+// 获取下一个非优先级节点(考虑全部是优先级节点的情况)
+struct gfs2_rgrpd *gfs2_rgrpd_get_next_no_preferred(struct gfs2_rgrpd *rgd)
+{
+	struct gfs2_sbd *sdp = rgd->rd_sbd;
+	//原始资源组
+	struct gfs2_rgrpd *org_rgd = rgd;
+
+	spin_lock(&sdp->sd_rindex_spin);
+	// 首先获取下一个资源组
+	if(rgd->rd_next_rg){
+		rgd = rgd->rd_next_rg;
+	}else{
+		rgd = rgd->rd_first_rg;
+	}
+
+	// 即使所有资源组都是优先级资源组也无妨
+	while((rgd->rd_flags & GFS2_RDF_PREFERRED) && rgd != org_rgd){
+		if(rgd->rd_next_rg){
+			rgd = rgd->rd_next_rg;
+		}else{
+			rgd = rgd->rd_first_rg;
+		}
+	}
+
+	spin_unlock(&sdp->sd_rindex_spin);
+	// 返回自身说明全局全是优先级资源组
+	return rgd;
+}
+
+
+
+// struct gfs2_rgrpd *gfs2_rgrpd_get_next_preferred(struct gfs2_rgrpd *rgd)
+// {
+// 	struct gfs2_sbd *sdp = rgd->rd_sbd;
+// 	struct gfs2_rgrpd * first_rgd;
+// 	bool is_wrap = false;
+
+// 	spin_lock(&sdp->sd_rindex_spin);
+	
+// 	if(rgd->rd_next_preference){
+// 		rgd = rgd->rd_next_preference;
+// 	}else{
+// 		first_rgd = rgd->rd_first_rg;
+// 		rgd = first_rgd;
+// 		// 要么是传入参数本身就不是preferred，要么就是最后一个preferred
+// 		while(!(rgd->rd_next_preference)){
+// 			rgd = rgd->rd_next_rg;
+
+// 			if(!rgd){
+// 				// 已经绕回过一次，结束循环
+// 				if(is_wrap){
+// 					rgd = first_rgd;
+// 					break;
+// 				}
+
+// 				//第一次到达末尾，绕回到起点
+// 				rgd = first_rgd;
+// 				is_wrap = true;
+// 			}
+// 		}
+// 	}
+
+// 	spin_unlock(&sdp->sd_rindex_spin);
+// 	return rgd;
+// }
 
 void check_and_update_goal(struct gfs2_inode *ip)
 {
@@ -879,6 +1050,7 @@ static int read_rindex_entry(struct gfs2_inode *ip)
 	rgd->rd_data0 = be64_to_cpu(buf.ri_data0);
 	rgd->rd_data = be32_to_cpu(buf.ri_data);
 	rgd->rd_bitbytes = be32_to_cpu(buf.ri_bitbytes);
+	rgd->rg_id = sdp->sd_rgrps;
 	spin_lock_init(&rgd->rd_rsspin);
 
 	error = compute_bitstructs(rgd);
@@ -920,27 +1092,144 @@ fail:
  * and mark them as PREFERRED. We do it in such a way that each node prefers
  * to use a unique set of rgrps to minimize glock contention.
  */
-static void set_rgrp_preferences(struct gfs2_sbd *sdp)
+ static void set_rgrp_preferences(struct gfs2_sbd *sdp)
 {
-	struct gfs2_rgrpd *rgd, *first;
+    struct gfs2_rgrpd *first_rg;
+    struct gfs2_rgrpd *cur_rgd, *pre_rgd,*pre_preference;
 	int i;
+	bool is_end = false;	//是否找完了最后一个资源组
 
 	/* Skip an initial number of rgrps, based on this node's journal ID.
 	   That should start each node out on its own set. */
-	rgd = gfs2_rgrpd_get_first(sdp);
+    first_rg = gfs2_rgrpd_get_first(sdp);
+    cur_rgd = first_rg;
+    cur_rgd->rd_first_rg = first_rg;
+	cur_rgd->rd_next_preference = NULL;
+	cur_rgd->rd_next_rg = NULL;
+
+    pre_rgd = cur_rgd;
 	for (i = 0; i < sdp->sd_lockstruct.ls_jid; i++)
-		rgd = gfs2_rgrpd_get_next(rgd);
-	first = rgd;
+	{
+		cur_rgd = gfs2_rgrpd_get_next(pre_rgd);
+
+		if (cur_rgd && cur_rgd != first_rg && !is_end)
+		{
+			cur_rgd->rd_first_rg = first_rg;
+			cur_rgd->rd_next_preference = NULL;
+			cur_rgd->rd_next_rg = NULL;
+
+			pre_rgd->rd_next_rg = cur_rgd;
+		}else{
+			is_end = true;
+		}
+
+		pre_rgd = cur_rgd;
+	}
+	pre_preference = cur_rgd;
 
 	do {
-		rgd->rd_flags |= GFS2_RDF_PREFERRED;
-		for (i = 0; i < sdp->sd_journals; i++) {
-			rgd = gfs2_rgrpd_get_next(rgd);
-			if (!rgd || rgd == first)
-				break;
+		cur_rgd->rd_flags |= GFS2_RDF_PREFERRED;
+
+		if(cur_rgd != pre_preference){
+			pre_preference->rd_next_preference = cur_rgd;
+			pre_preference = cur_rgd;
 		}
-	} while (rgd && rgd != first);
+
+		for (i = 0; i < sdp->sd_journals; i++) {
+			cur_rgd = gfs2_rgrpd_get_next(pre_rgd);
+
+			if(is_end == false && cur_rgd != first_rg)
+			{
+				cur_rgd->rd_first_rg = first_rg;
+				cur_rgd->rd_next_preference = NULL;
+				cur_rgd->rd_next_rg = NULL;
+
+				pre_rgd->rd_next_rg = cur_rgd;
+			}else{
+				is_end = true;
+				break;
+			}
+
+			pre_rgd = cur_rgd;
+
+		}
+	} while (cur_rgd && !is_end);
+
+
+
+
+
+	// pre_rgd = first_rg;
+	// for (i = 0; i < sdp->sd_lockstruct.ls_jid; i++)
+	// {
+	// 	cur_rgd = gfs2_rgrpd_get_next(pre_rgd);
+
+	// 	if (cur_rgd && cur_rgd != first_rg && !is_end)
+	// 	{
+	// 		cur_rgd->rd_first_rg = first_rg;
+	// 		cur_rgd->rd_next_preference = NULL;
+	// 		cur_rgd->rd_next_rg = NULL;
+
+	// 		pre_rgd->rd_next_rg = cur_rgd;
+	// 	}else{
+	// 		is_end = true;
+	// 	}
+
+	// 	pre_rgd = cur_rgd;
+	// }
+	// pre_preference = cur_rgd;
+
+
+	// while(pre_preference){
+	// 	printk(KERN_INFO "%llu(组)->\n", pre_preference->rg_id);
+	// 	pre_preference = pre_preference->rd_next_preference;
+	// }
+
+
+	// printk(KERN_INFO "%llu(组)->\n", cur_rgd->rg_id);
 }
+
+
+
+
+// static void set_rgrp_preferences(struct gfs2_sbd *sdp)
+// {
+// 	struct gfs2_rgrpd *first_rg,*rgd, *first;
+// 	struct gfs2_rgrpd *pre;
+// 	int i;
+// 	int rgid = 0;
+
+// 	/* Skip an initial number of rgrps, based on this node's journal ID.
+// 	   That should start each node out on its own set. */
+	   
+// 	first_rg = gfs2_rgrpd_get_first(sdp);
+// 	rgd = first_rg;
+// 	rgd->rd_first_rg = first_rg;
+
+
+// 	for (i = 0; i < sdp->sd_lockstruct.ls_jid; i++)
+// 	{
+// 		rgd = gfs2_rgrpd_get_next(rgd);
+// 		rgd->rd_first_rg = first_rg;
+// 		rgid++;
+// 	}
+// 	first = rgd;
+
+// 	do {
+// 		rgd->rd_flags |= GFS2_RDF_PREFERRED;
+// 		printk(KERN_INFO "rgid = %dls_jid=%d sd_journals=%u rd_addr=%llu\n", rgid,sdp->sd_lockstruct.ls_jid, sdp->sd_journals, rgd->rd_addr);
+// 		for (i = 0; i < sdp->sd_journals; i++) {
+// 			rgd = gfs2_rgrpd_get_next(rgd);
+// 			rgd->rd_first_rg = first_rg;
+// 			rgid++;
+// 			trace_gfs2_rgrp_preferences(sdp->sd_lockstruct.ls_jid,
+// 						    sdp->sd_journals,
+// 						    rgd->rd_addr);
+// 			if (!rgd || rgd == first)
+// 				break;
+// 		}
+// 	} while (rgd && rgd != first);
+// }
 
 /**
  * gfs2_ri_update - Pull in a new resource index from the disk
@@ -1897,11 +2186,22 @@ static u32 gfs2_orlov_skip(const struct gfs2_inode *ip)
 static bool gfs2_select_rgrp(struct gfs2_rgrpd **pos, const struct gfs2_rgrpd *begin)
 {
 	struct gfs2_rgrpd *rgd = *pos;
-	struct gfs2_sbd *sdp = rgd->rd_sbd;
+	// struct gfs2_sbd *sdp = rgd->rd_sbd;
 
-	rgd = gfs2_rgrpd_get_next(rgd);
-	if (rgd == NULL)
-		rgd = gfs2_rgrpd_get_first(sdp);
+	// rgd = gfs2_rgrpd_get_next(rgd);
+	// if (rgd == NULL)
+	// 	rgd = gfs2_rgrpd_get_first(sdp);
+
+
+	if(gfs2_is_preferred(rgd)){
+		rgd = gfs2_rgrpd_get_next_preferred(rgd);
+	}else{
+		rgd = gfs2_rgrpd_get_next_no_preferred(rgd);
+	}
+	
+	// //换自己
+	// rgd = gfs2_rgrpd_get_next_common(rgd);
+
 	*pos = rgd;
 	if (rgd != begin) /* If we didn't wrap */
 		return true;
@@ -1921,7 +2221,12 @@ static inline int fast_to_acquire(struct gfs2_rgrpd *rgd)
 	if (gl->gl_state != LM_ST_UNLOCKED && list_empty(&gl->gl_holders) &&
 	    !test_bit(GLF_DEMOTE_IN_PROGRESS, &gl->gl_flags) &&
 	    !test_bit(GLF_DEMOTE, &gl->gl_flags))
-		return 1;
+		{	
+			// printk(KERN_INFO "my_gfs2_inplace_reserve:I am here! I am here! I am here! \n");
+			if (!(rgd->rd_flags & GFS2_RDF_PREFERRED))
+				// printk(KERN_INFO "my_gfs2_inplace_reserve:I am here! but i am not preferred!\n");
+			return 1;
+		}
 	if (rgd->rd_flags & GFS2_RDF_PREFERRED)
 		return 1;
 	return 0;
@@ -1952,6 +2257,9 @@ int gfs2_inplace_reserve(struct gfs2_inode *ip, struct gfs2_alloc_parms *ap)
 	u64 last_unlinked = NO_BLOCK;
 	int loops = 0;
 	u32 skip = 0;
+	int rgrp_found = 0;
+
+	// printk(KERN_INFO "my_gfs2_inplace_reserve: target = %llu,min_target = %llu \n", ap->target,ap->min_target?ap->min_target:0);
 
 	if (sdp->sd_args.ar_rgrplvb)
 		flags |= GL_SKIP;
@@ -1966,9 +2274,25 @@ int gfs2_inplace_reserve(struct gfs2_inode *ip, struct gfs2_alloc_parms *ap)
 		rs->rs_rbm.rgd = begin = gfs2_blk2rgrpd(sdp, ip->i_goal, 1);
 	}
 	if (S_ISDIR(ip->i_inode.i_mode) && (ap->aflags & GFS2_AF_ORLOV))
+	{
 		skip = gfs2_orlov_skip(ip);
+		trace_gfs2_orlov_skip(ip->i_no_addr, ap->aflags, skip);
+	}
 	if (rs->rs_rbm.rgd == NULL)
 		return -EBADSLT;
+
+
+
+	//切换资源组到临近的preferred————假如上次分配是在非preferred分配的，这次切换回来
+	//但是有个问题上次没找到，这次就能找到吗？
+	if (!gfs2_is_preferred(begin)) {
+		printk(KERN_INFO "my_gfs2_inplace_reserve 切换:%llu is_no_preferred! \n",begin->rg_id);
+		if(gfs2_rs_active(rs))
+			gfs2_rs_deltree(rs);	//这里是不是就需要加锁啦，加锁不就白白浪费了吗，但是下面也有很多这种浪费锁的情况
+
+		rs->rs_rbm.rgd = begin = gfs2_rgrpd_get_next_preferred(begin);
+	}
+
 
 	while (loops < 3) {
 		rg_locked = 1;
@@ -2013,6 +2337,11 @@ int gfs2_inplace_reserve(struct gfs2_inode *ip, struct gfs2_alloc_parms *ap)
 			gfs2_rgrp_bh_get(rs->rs_rbm.rgd);
 
 		/* Get a reservation if we don't already have one */
+		// if(gfs2_rs_active(rs) && rs->rs_free < ap->target && rs->rs_free < 100){
+		// 	gfs2_rs_deltree(rs);
+		// 	goto check_again;
+		// }
+
 		if (!gfs2_rs_active(rs))
 			rg_mblk_search(rs->rs_rbm.rgd, ip, ap);
 
@@ -2026,6 +2355,8 @@ int gfs2_inplace_reserve(struct gfs2_inode *ip, struct gfs2_alloc_parms *ap)
 			 rs->rs_rbm.rgd->rd_free_clone >= ap->min_target)) {
 			ip->i_rgd = rs->rs_rbm.rgd;
 			ap->allowed = ip->i_rgd->rd_free_clone;
+			printk(KERN_INFO "my_gfs2_inplace_reserve: loops=%d  hop_count = %d\n", loops,rgrp_found);
+
 			return 0;
 		}
 
@@ -2044,8 +2375,11 @@ skip_rgrp:
 			gfs2_glock_dq_uninit(&rs->rs_rgd_gh);
 next_rgrp:
 		/* Find the next rgrp, and continue looking */
-		if (gfs2_select_rgrp(&rs->rs_rbm.rgd, begin))
+		if (gfs2_select_rgrp(&rs->rs_rbm.rgd, begin)){
+			rgrp_found++;
 			continue;
+		}
+			
 		if (skip)
 			continue;
 
@@ -2060,6 +2394,166 @@ next_rgrp:
 			if (error)
 				return error;
 		}
+
+// check_again:
+		/* Flushing the log may release space */
+		if (loops == 2)
+			gfs2_log_flush(sdp, NULL);
+	}
+
+	// return -ENOSPC;
+	return gfs2_inplace_no_preferred_reserve(ip,ap);
+}
+
+
+int gfs2_inplace_no_preferred_reserve(struct gfs2_inode *ip, struct gfs2_alloc_parms *ap)
+{
+	struct gfs2_sbd *sdp = GFS2_SB(&ip->i_inode);
+	struct gfs2_rgrpd *begin = NULL;
+	struct gfs2_blkreserv *rs = &ip->i_res;
+	int error = 0, rg_locked, flags = 0;
+	u64 last_unlinked = NO_BLOCK;
+	int loops = 0;
+	u32 skip = 0;
+	int rgrp_found = 0;
+
+	// printk(KERN_INFO "my_gfs2_inplace_reserve: target = %llu,min_target = %llu \n", ap->target,ap->min_target?ap->min_target:0);
+
+	if (sdp->sd_args.ar_rgrplvb)
+		flags |= GL_SKIP;
+	if (gfs2_assert_warn(sdp, ap->target))
+		return -EINVAL;
+	if (gfs2_rs_active(rs)) {
+		begin = rs->rs_rbm.rgd;
+	} else if (ip->i_rgd && rgrp_contains_block(ip->i_rgd, ip->i_goal)) {
+		rs->rs_rbm.rgd = begin = ip->i_rgd;
+	} else {
+		check_and_update_goal(ip);
+		rs->rs_rbm.rgd = begin = gfs2_blk2rgrpd(sdp, ip->i_goal, 1);
+	}
+	if (S_ISDIR(ip->i_inode.i_mode) && (ap->aflags & GFS2_AF_ORLOV))
+	{
+		skip = gfs2_orlov_skip(ip);
+		trace_gfs2_orlov_skip(ip->i_no_addr, ap->aflags, skip);
+	}
+	if (rs->rs_rbm.rgd == NULL)
+		return -EBADSLT;
+
+
+
+	//切换资源组到临近的preferred————假如上次分配是在非preferred分配的，这次切换回来
+	//但是有个问题上次没找到，这次就能找到吗？
+	if (gfs2_is_preferred(begin)) {
+		printk(KERN_INFO "my_gfs2_inplace_reserve 切换:%llu is_preferred! \n",begin->rg_id);
+		if(gfs2_rs_active(rs))
+			gfs2_rs_deltree(rs);	//这里是不是就需要加锁啦，加锁不就白白浪费了吗，但是下面也有很多这种浪费锁的情况
+
+		rs->rs_rbm.rgd = begin = gfs2_rgrpd_get_next_no_preferred(begin);
+	}
+
+
+	while (loops < 3) {
+		rg_locked = 1;
+
+		if (!gfs2_glock_is_locked_by_me(rs->rs_rbm.rgd->rd_gl)) {
+			rg_locked = 0;
+			if (skip && skip--)
+				goto next_rgrp;
+			if (!gfs2_rs_active(rs)) {
+				if (loops == 0 &&
+				    !fast_to_acquire(rs->rs_rbm.rgd))
+					goto next_rgrp;
+				if ((loops < 2) &&
+				    gfs2_rgrp_used_recently(rs, 1000) &&
+				    gfs2_rgrp_congested(rs->rs_rbm.rgd, loops))
+					goto next_rgrp;
+			}
+			error = gfs2_glock_nq_init(rs->rs_rbm.rgd->rd_gl,
+						   LM_ST_EXCLUSIVE, flags,
+						   &rs->rs_rgd_gh);
+			if (unlikely(error))
+				return error;
+			if (!gfs2_rs_active(rs) && (loops < 2) &&
+			    gfs2_rgrp_congested(rs->rs_rbm.rgd, loops))
+				goto skip_rgrp;
+			if (sdp->sd_args.ar_rgrplvb) {
+				error = update_rgrp_lvb(rs->rs_rbm.rgd);
+				if (unlikely(error)) {
+					gfs2_glock_dq_uninit(&rs->rs_rgd_gh);
+					return error;
+				}
+			}
+		}
+
+		/* Skip unuseable resource groups */
+		if ((rs->rs_rbm.rgd->rd_flags & (GFS2_RGF_NOALLOC |
+						 GFS2_RDF_ERROR)) ||
+		    (loops == 0 && ap->target > rs->rs_rbm.rgd->rd_extfail_pt))
+			goto skip_rgrp;
+
+		if (sdp->sd_args.ar_rgrplvb)
+			gfs2_rgrp_bh_get(rs->rs_rbm.rgd);
+
+		/* Get a reservation if we don't already have one */
+		// if(gfs2_rs_active(rs) && rs->rs_free < ap->target && rs->rs_free < 100){
+		// 	gfs2_rs_deltree(rs);
+		// 	goto check_again;
+		// }
+
+		if (!gfs2_rs_active(rs))
+			rg_mblk_search(rs->rs_rbm.rgd, ip, ap);
+
+		/* Skip rgrps when we can't get a reservation on first pass */
+		if (!gfs2_rs_active(rs) && (loops < 1))
+			goto check_rgrp;
+
+		/* If rgrp has enough free space, use it */
+		if (rs->rs_rbm.rgd->rd_free_clone >= ap->target ||
+			(loops == 2 && ap->min_target &&
+			 rs->rs_rbm.rgd->rd_free_clone >= ap->min_target)) {
+			ip->i_rgd = rs->rs_rbm.rgd;
+			ap->allowed = ip->i_rgd->rd_free_clone;
+			printk(KERN_INFO "my_gfs2_inplace_reserve: loops=%d  hop_count = %d\n", loops,rgrp_found);
+
+			return 0;
+		}
+
+check_rgrp:
+		/* Check for unlinked inodes which can be reclaimed */
+		if (rs->rs_rbm.rgd->rd_flags & GFS2_RDF_CHECK)
+			try_rgrp_unlink(rs->rs_rbm.rgd, &last_unlinked,
+					ip->i_no_addr);
+skip_rgrp:
+		/* Drop reservation, if we couldn't use reserved rgrp */
+		if (gfs2_rs_active(rs))
+			gfs2_rs_deltree(rs);
+
+		/* Unlock rgrp if required */
+		if (!rg_locked)
+			gfs2_glock_dq_uninit(&rs->rs_rgd_gh);
+next_rgrp:
+		/* Find the next rgrp, and continue looking */
+		if (gfs2_select_rgrp(&rs->rs_rbm.rgd, begin)){
+			rgrp_found++;
+			continue;
+		}
+			
+		if (skip)
+			continue;
+
+		/* If we've scanned all the rgrps, but found no free blocks
+		 * then this checks for some less likely conditions before
+		 * trying again.
+		 */
+		loops++;
+		/* Check that fs hasn't grown if writing to rindex */
+		if (ip == GFS2_I(sdp->sd_rindex) && !sdp->sd_rindex_uptodate) {
+			error = gfs2_ri_update(ip);
+			if (error)
+				return error;
+		}
+
+// check_again:
 		/* Flushing the log may release space */
 		if (loops == 2)
 			gfs2_log_flush(sdp, NULL);
@@ -2067,6 +2561,358 @@ next_rgrp:
 
 	return -ENOSPC;
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+// int gfs2_inplace_reserve(struct gfs2_inode *ip, struct gfs2_alloc_parms *ap)
+// // int gfs2_inplace_reserve_preferred(struct gfs2_inode *ip, struct gfs2_alloc_parms *ap)
+// {
+// 	struct gfs2_sbd *sdp = GFS2_SB(&ip->i_inode);
+// 	struct gfs2_rgrpd *begin = NULL;
+// 	struct gfs2_blkreserv *rs = &ip->i_res;
+// 	int error = 0, rg_locked, flags = 0;
+// 	u64 last_unlinked = NO_BLOCK;
+// 	int loops = 0;
+// 	u32 skip = 0;
+// 	int rgrp_found = 0;
+
+// 	printk(KERN_INFO "my_gfs2_inplace_reserve: target = %llu,min_target = %llu \n", ap->target,ap->min_target?ap->min_target:0);
+
+// 	if (sdp->sd_args.ar_rgrplvb)
+// 		flags |= GL_SKIP;
+// 	if (gfs2_assert_warn(sdp, ap->target))
+// 		return -EINVAL;
+// 	if (gfs2_rs_active(rs)) {
+// 		begin = rs->rs_rbm.rgd;
+// 	} else if (ip->i_rgd && rgrp_contains_block(ip->i_rgd, ip->i_goal)) {
+// 		rs->rs_rbm.rgd = begin = ip->i_rgd;
+// 	} else {
+// 		check_and_update_goal(ip);
+// 		rs->rs_rbm.rgd = begin = gfs2_blk2rgrpd(sdp, ip->i_goal, 1);
+// 	}
+// 	if (S_ISDIR(ip->i_inode.i_mode) && (ap->aflags & GFS2_AF_ORLOV))
+// 	{
+// 		skip = gfs2_orlov_skip(ip);
+// 		trace_gfs2_orlov_skip(ip->i_no_addr, ap->aflags, skip);
+// 	}
+// 	if (rs->rs_rbm.rgd == NULL)
+// 		return -EBADSLT;
+
+
+// 	//切换资源组到临近的preferred————假如上次分配是在非preferred分配的，这次切换回来
+// 	//但是有个问题上次没找到，这次就能找到吗？
+// 	if (!gfs2_is_preferred(begin)) {
+// 		if(gfs2_rs_active(rs))
+// 			gfs2_rs_deltree(rs);	//这里是不是就需要加锁啦，加锁不就白白浪费了吗，但是下面也有很多这种浪费锁的情况
+// 		rs->rs_rbm.rgd = begin = gfs2_rgrpd_get_next_preferred(begin);
+// 	}
+
+
+
+// 	while (loops < 3) {
+// 		rg_locked = 1;
+
+// 		if (!gfs2_glock_is_locked_by_me(rs->rs_rbm.rgd->rd_gl)) {
+// 			rg_locked = 0;
+// 			if (skip && skip--)
+// 				goto next_rgrp;
+// 			if (!gfs2_rs_active(rs)) {
+// 				if (loops == 0 &&
+// 				    !fast_to_acquire(rs->rs_rbm.rgd))
+// 					goto next_rgrp;
+// 				if ((loops < 2) &&
+// 				    gfs2_rgrp_used_recently(rs, 1000) &&
+// 				    gfs2_rgrp_congested(rs->rs_rbm.rgd, loops))
+// 					goto next_rgrp;
+// 			}
+// 			error = gfs2_glock_nq_init(rs->rs_rbm.rgd->rd_gl,
+// 						   LM_ST_EXCLUSIVE, flags,
+// 						   &rs->rs_rgd_gh);
+// 			if (unlikely(error))
+// 				return error;
+// 			if (!gfs2_rs_active(rs) && (loops < 2) &&
+// 			    gfs2_rgrp_congested(rs->rs_rbm.rgd, loops))
+// 				goto skip_rgrp;
+// 			if (sdp->sd_args.ar_rgrplvb) {
+// 				error = update_rgrp_lvb(rs->rs_rbm.rgd);
+// 				if (unlikely(error)) {
+// 					gfs2_glock_dq_uninit(&rs->rs_rgd_gh);
+// 					return error;
+// 				}
+// 			}
+// 		}
+
+// 		/* Skip unuseable resource groups */
+// 		if ((rs->rs_rbm.rgd->rd_flags & (GFS2_RGF_NOALLOC |
+// 						 GFS2_RDF_ERROR)) ||
+// 		    (loops == 0 && ap->target > rs->rs_rbm.rgd->rd_extfail_pt))
+// 			goto skip_rgrp;
+
+// 		if (sdp->sd_args.ar_rgrplvb)
+// 			gfs2_rgrp_bh_get(rs->rs_rbm.rgd);
+
+// 		/* Get a reservation if we don't already have one */
+// 		if (!gfs2_rs_active(rs))
+// 			rg_mblk_search(rs->rs_rbm.rgd, ip, ap);
+
+// 		/* Skip rgrps when we can't get a reservation on first pass */
+// 		if (!gfs2_rs_active(rs) && (loops < 1))
+// 			goto check_rgrp;
+
+// 		/* If rgrp has enough free space, use it */
+// 		if (rs->rs_rbm.rgd->rd_free_clone >= ap->target ||
+// 			(loops == 2 && ap->min_target &&
+// 			 rs->rs_rbm.rgd->rd_free_clone >= ap->min_target)) {
+// 			ip->i_rgd = rs->rs_rbm.rgd;
+// 			ap->allowed = ip->i_rgd->rd_free_clone;
+// 			// printk(KERN_INFO "my_gfs2_inplace_reserve: hop_count = %d\n", rgrp_found);
+
+// 			return 0;
+// 		}
+
+// check_rgrp:
+// 		/* Check for unlinked inodes which can be reclaimed */
+// 		if (rs->rs_rbm.rgd->rd_flags & GFS2_RDF_CHECK)
+// 			try_rgrp_unlink(rs->rs_rbm.rgd, &last_unlinked,
+// 					ip->i_no_addr);
+// skip_rgrp:
+// 		/* Drop reservation, if we couldn't use reserved rgrp */
+// 		if (gfs2_rs_active(rs))
+// 			gfs2_rs_deltree(rs);
+
+// 		/* Unlock rgrp if required */
+// 		if (!rg_locked)
+// 			gfs2_glock_dq_uninit(&rs->rs_rgd_gh);
+// next_rgrp:
+// 		/* Find the next rgrp, and continue looking */
+// 		if (gfs2_select_rgrp(&rs->rs_rbm.rgd, begin)){
+// 			rgrp_found++;
+// 			continue;
+// 		}
+			
+// 		if (skip)
+// 			continue;
+
+// 		/* If we've scanned all the rgrps, but found no free blocks
+// 		 * then this checks for some less likely conditions before
+// 		 * trying again.
+// 		 */
+// 		loops++;
+// 		/* Check that fs hasn't grown if writing to rindex */
+// 		if (ip == GFS2_I(sdp->sd_rindex) && !sdp->sd_rindex_uptodate) {
+// 			error = gfs2_ri_update(ip);
+// 			if (error)
+// 				return error;
+// 		}
+// 		/* Flushing the log may release space */
+// 		if (loops == 2){
+// 			// gfs2_log_flush(sdp, NULL);
+// 			gfs2_inplace_reserve_other(ip,ap);
+// 		}
+// 	}
+
+// 	return -ENOSPC;
+// }
+
+
+// int gfs2_inplace_reserve_other(struct gfs2_inode *ip, struct gfs2_alloc_parms *ap)
+// // int gfs2_inplace_reserve_preferred(struct gfs2_inode *ip, struct gfs2_alloc_parms *ap)
+// {
+// 	struct gfs2_sbd *sdp = GFS2_SB(&ip->i_inode);
+// 	struct gfs2_rgrpd *begin = NULL;
+// 	struct gfs2_blkreserv *rs = &ip->i_res;
+// 	int error = 0, rg_locked, flags = 0;
+// 	u64 last_unlinked = NO_BLOCK;
+// 	int loops = 0;
+// 	u32 skip = 0;
+// 	int rgrp_found = 0;
+
+// 	printk(KERN_INFO "my_gfs2_inplace_reserve: target = %llu,min_target = %llu \n", ap->target,ap->min_target?ap->min_target:0);
+
+// 	if (sdp->sd_args.ar_rgrplvb)
+// 		flags |= GL_SKIP;
+// 	if (gfs2_assert_warn(sdp, ap->target))
+// 		return -EINVAL;
+// 	if (gfs2_rs_active(rs)) {
+// 		begin = rs->rs_rbm.rgd;
+// 	} else if (ip->i_rgd && rgrp_contains_block(ip->i_rgd, ip->i_goal)) {
+// 		rs->rs_rbm.rgd = begin = ip->i_rgd;
+// 	} else {
+// 		check_and_update_goal(ip);
+// 		rs->rs_rbm.rgd = begin = gfs2_blk2rgrpd(sdp, ip->i_goal, 1);
+// 	}
+// 	if (S_ISDIR(ip->i_inode.i_mode) && (ap->aflags & GFS2_AF_ORLOV))
+// 	{
+// 		skip = gfs2_orlov_skip(ip);
+// 		trace_gfs2_orlov_skip(ip->i_no_addr, ap->aflags, skip);
+// 	}
+// 	if (rs->rs_rbm.rgd == NULL)
+// 		return -EBADSLT;
+
+
+// 	//切换资源组到临近的preferred————假如上次分配是在非preferred分配的，这次切换回来
+// 	//但是有个问题上次没找到，这次就能找到吗？
+// 	if (gfs2_is_preferred(begin)) {
+// 		if(gfs2_rs_active(rs))
+// 			gfs2_rs_deltree(rs);	//这里是不是就需要加锁啦，加锁不就白白浪费了吗，但是下面也有很多这种浪费锁的情况
+// 		rs->rs_rbm.rgd = begin = gfs2_rgrpd_get_next_no_preferred(begin);
+// 	}
+
+
+
+// 	while (loops < 3) {
+// 		rg_locked = 1;
+
+// 		if (!gfs2_glock_is_locked_by_me(rs->rs_rbm.rgd->rd_gl)) {
+// 			rg_locked = 0;
+// 			if (skip && skip--)
+// 				goto next_rgrp;
+// 			if (!gfs2_rs_active(rs)) {
+// 				if (loops == 0 &&
+// 				    !fast_to_acquire(rs->rs_rbm.rgd))
+// 					goto next_rgrp;
+// 				if ((loops < 2) &&
+// 				    gfs2_rgrp_used_recently(rs, 1000) &&
+// 				    gfs2_rgrp_congested(rs->rs_rbm.rgd, loops))
+// 					goto next_rgrp;
+// 			}
+// 			error = gfs2_glock_nq_init(rs->rs_rbm.rgd->rd_gl,
+// 						   LM_ST_EXCLUSIVE, flags,
+// 						   &rs->rs_rgd_gh);
+// 			if (unlikely(error))
+// 				return error;
+// 			if (!gfs2_rs_active(rs) && (loops < 2) &&
+// 			    gfs2_rgrp_congested(rs->rs_rbm.rgd, loops))
+// 				goto skip_rgrp;
+// 			if (sdp->sd_args.ar_rgrplvb) {
+// 				error = update_rgrp_lvb(rs->rs_rbm.rgd);
+// 				if (unlikely(error)) {
+// 					gfs2_glock_dq_uninit(&rs->rs_rgd_gh);
+// 					return error;
+// 				}
+// 			}
+// 		}
+
+// 		/* Skip unuseable resource groups */
+// 		if ((rs->rs_rbm.rgd->rd_flags & (GFS2_RGF_NOALLOC |
+// 						 GFS2_RDF_ERROR)) ||
+// 		    (loops == 0 && ap->target > rs->rs_rbm.rgd->rd_extfail_pt))
+// 			goto skip_rgrp;
+
+// 		if (sdp->sd_args.ar_rgrplvb)
+// 			gfs2_rgrp_bh_get(rs->rs_rbm.rgd);
+
+// 		/* Get a reservation if we don't already have one */
+// 		if (!gfs2_rs_active(rs))
+// 			rg_mblk_search(rs->rs_rbm.rgd, ip, ap);
+
+// 		/* Skip rgrps when we can't get a reservation on first pass */
+// 		if (!gfs2_rs_active(rs) && (loops < 1))
+// 			goto check_rgrp;
+
+// 		/* If rgrp has enough free space, use it */
+// 		if (rs->rs_rbm.rgd->rd_free_clone >= ap->target ||
+// 			(loops == 2 && ap->min_target &&
+// 			 rs->rs_rbm.rgd->rd_free_clone >= ap->min_target)) {
+// 			ip->i_rgd = rs->rs_rbm.rgd;
+// 			ap->allowed = ip->i_rgd->rd_free_clone;
+// 			// printk(KERN_INFO "my_gfs2_inplace_reserve: hop_count = %d\n", rgrp_found);
+
+// 			return 0;
+// 		}
+
+// check_rgrp:
+// 		/* Check for unlinked inodes which can be reclaimed */
+// 		if (rs->rs_rbm.rgd->rd_flags & GFS2_RDF_CHECK)
+// 			try_rgrp_unlink(rs->rs_rbm.rgd, &last_unlinked,
+// 					ip->i_no_addr);
+// skip_rgrp:
+// 		/* Drop reservation, if we couldn't use reserved rgrp */
+// 		if (gfs2_rs_active(rs))
+// 			gfs2_rs_deltree(rs);
+
+// 		/* Unlock rgrp if required */
+// 		if (!rg_locked)
+// 			gfs2_glock_dq_uninit(&rs->rs_rgd_gh);
+// next_rgrp:
+// 		/* Find the next rgrp, and continue looking */
+// 		if (gfs2_select_rgrp(&rs->rs_rbm.rgd, begin)){
+// 			rgrp_found++;
+// 			continue;
+// 		}
+			
+// 		if (skip)
+// 			continue;
+
+// 		/* If we've scanned all the rgrps, but found no free blocks
+// 		 * then this checks for some less likely conditions before
+// 		 * trying again.
+// 		 */
+// 		loops++;
+// 		/* Check that fs hasn't grown if writing to rindex */
+// 		if (ip == GFS2_I(sdp->sd_rindex) && !sdp->sd_rindex_uptodate) {
+// 			error = gfs2_ri_update(ip);
+// 			if (error)
+// 				return error;
+// 		}
+// 		/* Flushing the log may release space */
+// 		if (loops == 2)
+// 			gfs2_log_flush(sdp, NULL);
+// 	}
+
+// 	return -ENOSPC;
+// }
+
+
+
 
 /**
  * gfs2_inplace_release - release an inplace reservation
@@ -2264,11 +3110,103 @@ int gfs2_alloc_blocks(struct gfs2_inode *ip, u64 *bn, unsigned int *nblocks,
 	struct gfs2_sbd *sdp = GFS2_SB(&ip->i_inode);
 	struct buffer_head *dibh;
 	struct gfs2_rbm rbm = { .rgd = ip->i_rgd, };
+	struct gfs2_rgrpd * my_rgd,*first_rgd,*org_rgd;
 	unsigned int ndata;
+	int i = 0;
+	ktime_t start, end;
+	s64 delta_ns;
 	u64 goal;
 	u64 block; /* block, within the file system scope */
+	u64 rs_block;
 	int error;
 
+	printk(KERN_INFO "my_gfs2_alloc_blocks    my_gfs2_alloc_blocks: 计划分配:%u,rg_id = %llu\n", *nblocks,rbm.rgd->rg_id);
+	
+
+	// //接口测试区域
+	// my_rgd = rbm.rgd;
+	// printk(KERN_INFO "org_rgd: %llu(组)->\n", my_rgd->rg_id);
+	// printk(KERN_INFO "first_common: %llu(组)->\n", gfs2_rgrpd_get_first_common(my_rgd)->rg_id);
+	// printk(KERN_INFO "first_preferred: %llu(组)->\n", gfs2_rgrpd_get_first_preferred(my_rgd)->rg_id);
+	// printk(KERN_INFO "next_common: %llu(组)->\n", gfs2_rgrpd_get_next_common(my_rgd)->rg_id);
+	// printk(KERN_INFO "next_preferred: %llu(组)->\n", gfs2_rgrpd_get_next_preferred(my_rgd)->rg_id);
+	// printk(KERN_INFO "next_no_preferred: %llu(组)->\n", gfs2_rgrpd_get_next_no_preferred(my_rgd)->rg_id);
+
+	// printk(KERN_INFO "(组)\n\n\n");
+	// my_rgd = rbm.rgd;
+	// do{
+	// 	printk(KERN_INFO "next_common: %llu(组)->\n", my_rgd->rg_id);
+	// 	my_rgd = gfs2_rgrpd_get_next_common(my_rgd);
+	// }while(my_rgd != rbm.rgd);
+
+
+
+	// printk(KERN_INFO "(组)\n\n\n");
+	// org_rgd = gfs2_rgrpd_get_next_preferred(rbm.rgd);
+	// my_rgd = org_rgd;
+	// do{
+	// 	printk(KERN_INFO "next_preferred: %llu(组)->\n", my_rgd->rg_id);
+	// 	my_rgd = gfs2_rgrpd_get_next_preferred(my_rgd);
+	// }while(my_rgd != org_rgd);
+
+
+	// printk(KERN_INFO "(组)\n\n\n");
+	// org_rgd = gfs2_rgrpd_get_next_no_preferred(rbm.rgd);
+	// my_rgd = org_rgd;
+	// do{
+	// 	printk(KERN_INFO "next_no_preferred: %llu(组)->\n", my_rgd->rg_id);
+	// 	my_rgd = gfs2_rgrpd_get_next_no_preferred(my_rgd);
+	// }while(my_rgd != org_rgd);
+
+
+
+	// my_rgd = rbm.rgd;
+	// while(!(my_rgd->rd_flags & GFS2_RDF_PREFERRED)){
+	// 	printk(KERN_INFO "遍历资源组(但不是preferred)id: %llu\n", my_rgd->rg_id);
+	// 	my_rgd = my_rgd->rd_next_rg;
+	// }
+	// first_rgd = my_rgd;
+	// do{
+	// 	printk(KERN_INFO "%llu(组)->\n", my_rgd->rg_id);
+	// 	my_rgd = gfs2_rgrpd_get_next_preferred(my_rgd);
+	// }while(my_rgd&&first_rgd != my_rgd);
+
+
+
+
+
+
+	// //测试循环效率方案二：
+	// i = 0;
+	// start = ktime_get(); // 获取起始时间
+	// while(i<240000){
+	// 	my_rgd = rbm.rgd;
+	// 	do{
+	// 		my_rgd = gfs2_rgrpd_get_next_common(my_rgd);
+	// 	}while(my_rgd != rbm.rgd);
+	// 	i++;
+	// }
+	// end = ktime_get(); // 获取结束时间
+	// delta_ns = ktime_to_ns(ktime_sub(end, start)); // 计算时间差（纳秒）
+	// printk(KERN_INFO "Loop took(自己组) %lld ns\n", delta_ns);
+
+	// i = 0;
+	// start = ktime_get(); // 获取起始时间
+	// while(i<240000){
+	// 	my_rgd = rbm.rgd;
+	// 	do{
+	// 		my_rgd = gfs2_rgrpd_get_next(my_rgd);
+	// 	}while(my_rgd != rbm.rgd);
+	// 	i++;
+	// }
+	// end = ktime_get(); // 获取结束时间
+	// delta_ns = ktime_to_ns(ktime_sub(end, start)); // 计算时间差（纳秒）
+	// printk(KERN_INFO "Loop took(红黑组) %lld ns\n", delta_ns);
+
+
+
+	
+	
 	if (gfs2_rs_active(&ip->i_res))
 		goal = gfs2_rbm_to_block(&ip->i_res.rs_rbm);
 	else if (!dinode && rgrp_contains_block(rbm.rgd, ip->i_goal))
@@ -2297,8 +3235,13 @@ int gfs2_alloc_blocks(struct gfs2_inode *ip, u64 *bn, unsigned int *nblocks,
 	gfs2_alloc_extent(&rbm, dinode, nblocks);
 	block = gfs2_rbm_to_block(&rbm);
 	rbm.rgd->rd_last_alloc = block - rbm.rgd->rd_data0;
-	if (gfs2_rs_active(&ip->i_res))
+	if (gfs2_rs_active(&ip->i_res)){
+		rs_block = gfs2_rbm_to_block(&(ip->i_res.rs_rbm));
+		// printk(KERN_INFO "实际分配:%u,预留分配:%llu,my_gfs2_alloc_blocks\n", *nblocks,ip->i_res.rs_free);
+		// printk(KERN_INFO "实际起始:%u,预留起始:%llu,my_gfs2_alloc_blocks\n", block,rs_block);
 		gfs2_adjust_reservation(ip, &rbm, *nblocks);
+	}
+		
 	ndata = *nblocks;
 	if (dinode)
 		ndata--;

@@ -108,6 +108,7 @@ struct gfs2_rgrpd {
 	u32 rd_free_clone;
 	u32 rd_dinodes;
 	u64 rd_igeneration;
+	u64 rg_id;			// 资源组id
 	struct gfs2_bitmap *rd_bits;
 	struct gfs2_sbd *rd_sbd;
 	struct gfs2_rgrp_lvb *rd_rgl;
@@ -121,6 +122,9 @@ struct gfs2_rgrpd {
 #define GFS2_RDF_MASK		0xf0000000 /* mask for internal flags */
 	spinlock_t rd_rsspin;           /* protects reservation related vars */
 	struct rb_root rd_rstree;       /* multi-block reservation tree */
+	struct gfs2_rgrpd *rd_next_preference;		/* 新增：指向下一个 gfs2_rgrpd 的指针, */
+	struct gfs2_rgrpd *rd_next_rg;		/* 新增：指向下一个 gfs2_rgrpd 的指针,用于将资源组完整串联 */
+	struct gfs2_rgrpd *rd_first_rg;		/*新增：用于存储第一资源组*/
 };
 
 struct gfs2_rbm {

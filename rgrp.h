@@ -41,6 +41,8 @@ extern void gfs2_rgrp_brelse(struct gfs2_rgrpd *rgd);
 extern struct gfs2_alloc *gfs2_alloc_get(struct gfs2_inode *ip);
 
 #define GFS2_AF_ORLOV 1
+extern int gfs2_inplace_no_preferred_reserve(struct gfs2_inode *ip, 
+				struct gfs2_alloc_parms *ap);
 extern int gfs2_inplace_reserve(struct gfs2_inode *ip,
 				struct gfs2_alloc_parms *ap);
 extern void gfs2_inplace_release(struct gfs2_inode *ip);
@@ -56,6 +58,7 @@ extern void gfs2_free_di(struct gfs2_rgrpd *rgd, struct gfs2_inode *ip);
 extern void gfs2_unlink_di(struct inode *inode);
 extern int gfs2_check_blk_type(struct gfs2_sbd *sdp, u64 no_addr,
 			       unsigned int type);
+extern int gfs2_inplace_reserve_other(struct gfs2_inode *ip, struct gfs2_alloc_parms *ap);
 
 struct gfs2_rgrp_list {
 	unsigned int rl_rgrps;
