@@ -1,0 +1,1 @@
+cmd_/kernel-source/linux-3.10.0-1160.119.1.el7/fs/gfs2/gfs2.ko := ld -r -m elf_x86_64 -T ./scripts/module-common.lds --build-id  -o /kernel-source/linux-3.10.0-1160.119.1.el7/fs/gfs2/gfs2.ko /kernel-source/linux-3.10.0-1160.119.1.el7/fs/gfs2/gfs2.o /kernel-source/linux-3.10.0-1160.119.1.el7/fs/gfs2/gfs2.mod.o
